@@ -184,7 +184,7 @@ function LittleHomeWorkspace() {
     const unsubRefs = onSnapshot(
       query(collection(db, 'users', uid, 'homeRefs'), limit(25)),
       (snap) => {
-        setHomeRefs(snap.docs.map((d) => d.data() as UserHomeRef));
+        if (snap.metadata.hasPendingWrites) return; setHomeRefs(snap.docs.map((d) => d.data() as UserHomeRef));
         setHomeRefsLoaded(true);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/homeRefs`),
@@ -248,7 +248,7 @@ function LittleHomeWorkspace() {
   const [cloudFurniture, setCloudFurniture] = useState<FurnitureDoc[]>([]);
   const [cloudItems, setCloudItems] = useState<InventoryItemDoc[]>([]);
   const [cloudPhotos, setCloudPhotos] = useState<PhotoAssetDoc[]>([]);
-  const [homeDataLoaded, setHomeDataLoaded] = useState(false);
+  const [homeDataLoaded, setHomeDataLoaded] = useState(false); const [homeDataRetry, setHomeDataRetry] = useState(0); const onListenError = (err: unknown, path: string) => { console.warn(path, err); if (homeDataRetry < 5) setTimeout(() => setHomeDataRetry((n) => n + 1), 2000); };
 
   useEffect(() => {
     if (!authReady || !uid || !activeHomeId) {
@@ -270,37 +270,37 @@ function LittleHomeWorkspace() {
         setActiveHome(snap.exists() ? (snap.data() as HomeDoc) : null);
         setHomeDataLoaded(true);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `homes/${activeHomeId}`),
+      (err) => onListenError(err, `homes/${activeHomeId}`),
     );
 
     const unsubMembers = onSnapshot(
       query(collection(db, 'homes', activeHomeId, 'members'), limit(30)),
       (snap) => setMembers(snap.docs.map((d) => d.data() as HomeMember)),
-      (err) => handleFirestoreError(err, OperationType.LIST, `homes/${activeHomeId}/members`),
+      (err) => onListenError(err, `homes/${activeHomeId}/members`),
     );
 
     const unsubRooms = onSnapshot(
       query(collection(db, 'homes', activeHomeId, 'rooms'), limit(40)),
       (snap) => setCloudRooms(snap.docs.map((d) => d.data() as RoomDoc)),
-      (err) => handleFirestoreError(err, OperationType.LIST, `homes/${activeHomeId}/rooms`),
+      (err) => onListenError(err, `homes/${activeHomeId}/rooms`),
     );
 
     const unsubFurniture = onSnapshot(
       query(collection(db, 'homes', activeHomeId, 'furniture'), limit(120)),
       (snap) => setCloudFurniture(snap.docs.map((d) => d.data() as FurnitureDoc)),
-      (err) => handleFirestoreError(err, OperationType.LIST, `homes/${activeHomeId}/furniture`),
+      (err) => onListenError(err, `homes/${activeHomeId}/furniture`),
     );
 
     const unsubItems = onSnapshot(
       query(collection(db, 'homes', activeHomeId, 'items'), limit(500)),
       (snap) => setCloudItems(snap.docs.map((d) => d.data() as InventoryItemDoc)),
-      (err) => handleFirestoreError(err, OperationType.LIST, `homes/${activeHomeId}/items`),
+      (err) => onListenError(err, `homes/${activeHomeId}/items`),
     );
 
     const unsubPhotos = onSnapshot(
       query(collection(db, 'homes', activeHomeId, 'photos'), limit(150)),
       (snap) => setCloudPhotos(snap.docs.map((d) => d.data() as PhotoAssetDoc)),
-      (err) => handleFirestoreError(err, OperationType.LIST, `homes/${activeHomeId}/photos`),
+      (err) => onListenError(err, `homes/${activeHomeId}/photos`),
     );
 
     return () => {
@@ -311,7 +311,7 @@ function LittleHomeWorkspace() {
       unsubItems();
       unsubPhotos();
     };
-  }, [authReady, uid, activeHomeId]);
+  }, [authReady, uid, activeHomeId, homeDataRetry]);
 
   // Guest Preview Local State (so signed-out visitors can immediately play with the house)
   const initialPreview = useMemo(() => buildGuestPreviewHome(), []);
