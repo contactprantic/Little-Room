@@ -1,0 +1,455 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isHomeMember(homeId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/homes/$(homeId)/members/$(request.auth.uid));
+    }
+
+    function isHomeOwner(homeId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/homes/$(homeId))
+        && get(/databases/$(database)/documents/homes/$(homeId)).data.ownerId == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'activeHomeId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('activeHomeId' in data) || (data.activeHomeId is string && isValidId(data.activeHomeId)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHomeRef(data, homeId) {
+      return data.keys().hasAll(['homeId', 'name', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['homeId', 'name', 'role', 'joinedAt'])
+        && data.homeId is string && data.homeId == homeId && isValidId(data.homeId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.role in ['owner', 'member']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidHome(data, homeId) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'hasSampleData', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'ownerId', 'hasSampleData', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == homeId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.hasSampleData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHomeMember(data, memberId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'inviteId', 'joinedAt'])
+        && data.uid is string && data.uid == memberId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['owner', 'member']
+        && (!('inviteId' in data) || (data.inviteId is string && isValidId(data.inviteId)))
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidHomeInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'id', 'homeId', 'homeName', 'homeOwnerId',
+          'invitedEmail', 'invitedByName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'homeId', 'homeName', 'homeOwnerId',
+          'invitedEmail', 'invitedByName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == inviteId && isValidId(data.id)
+        && data.homeId is string && isValidId(data.homeId)
+        && data.homeName is string && data.homeName.size() >= 1 && data.homeName.size() <= 80
+        && data.homeOwnerId is string && isValidId(data.homeOwnerId)
+        && data.invitedEmail is string && data.invitedEmail.size() >= 3 && data.invitedEmail.size() <= 254
+        && data.invitedByName is string && data.invitedByName.size() >= 1 && data.invitedByName.size() <= 100
+        && data.status in ['pending', 'accepted', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data, roomId) {
+      return data.keys().hasAll([
+          'id', 'name', 'type', 'floor', 'gridSlot',
+          'wallColor', 'floorColor', 'lampOn', 'isSample',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'type', 'floor', 'gridSlot',
+          'wallColor', 'floorColor', 'lampOn', 'isSample',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == roomId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.type in ['study', 'bedroom', 'kitchen', 'living', 'dining', 'storage', 'bathroom', 'other']
+        && data.floor is int && data.floor >= 0 && data.floor <= 2
+        && data.gridSlot is int && data.gridSlot >= 0 && data.gridSlot <= 24
+        && data.wallColor is string && data.wallColor.size() >= 4 && data.wallColor.size() <= 20
+        && data.floorColor is string && data.floorColor.size() >= 4 && data.floorColor.size() <= 20
+        && data.lampOn is bool
+        && data.isSample is bool
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFurniture(data, furnitureId) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'name', 'category', 'compartments',
+          'illustrationStyle', 'x', 'y', 'isSample',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'name', 'category', 'compartments', 'photoId',
+          'illustrationStyle', 'x', 'y', 'isSample',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == furnitureId && isValidId(data.id)
+        && data.roomId is string && isValidId(data.roomId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.category in ['desk', 'cupboard', 'shelf', 'cabinet', 'wardrobe', 'nightstand', 'pantry', 'chest', 'other']
+        && data.compartments is list
+        && data.compartments.size() >= 1
+        && data.compartments.size() <= 24
+        && data.compartments[0] is map
+        && data.compartments[0].keys().hasAll(['id', 'label'])
+        && data.compartments[0].keys().hasOnly(['id', 'label'])
+        && data.compartments[0].id is string && isValidId(data.compartments[0].id) && data.compartments[0].id.size() <= 64
+        && data.compartments[0].label is string && data.compartments[0].label.size() >= 1 && data.compartments[0].label.size() <= 40
+        && (!('photoId' in data) || (data.photoId is string && isValidId(data.photoId)))
+        && data.illustrationStyle in ['classic-oak', 'warm-walnut', 'sage-painted', 'cream-linen']
+        && data.x is number && data.x >= 0 && data.x <= 100
+        && data.y is number && data.y >= 0 && data.y <= 100
+        && data.isSample is bool
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'furnitureId', 'compartmentId',
+          'name', 'description', 'keywords', 'quantity',
+          'isSample', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'furnitureId', 'compartmentId',
+          'name', 'description', 'keywords', 'photoId', 'quantity',
+          'isSample', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == itemId && isValidId(data.id)
+        && data.roomId is string && isValidId(data.roomId)
+        && data.furnitureId is string && isValidId(data.furnitureId)
+        && data.compartmentId is string && isValidId(data.compartmentId) && data.compartmentId.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.description is string && data.description.size() <= 400
+        && data.keywords is string && data.keywords.size() <= 200
+        && (!('photoId' in data) || (data.photoId is string && isValidId(data.photoId)))
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
+        && data.isSample is bool
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhotoAsset(data, photoId) {
+      return data.keys().hasAll(['id', 'dataUrl', 'mimeType', 'width', 'height', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'dataUrl', 'mimeType', 'width', 'height', 'createdBy', 'createdAt'])
+        && data.id is string && data.id == photoId && isValidId(data.id)
+        && data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 160000
+        && data.mimeType in ['image/jpeg', 'image/webp', 'image/png']
+        && data.width is int && data.width >= 1 && data.width <= 2048
+        && data.height is int && data.height >= 1 && data.height <= 2048
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // User Profiles & Personal Home References (PII Isolated)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'activeHomeId', 'updatedAt']);
+      allow delete: if false;
+
+      match /homeRefs/{homeId} {
+        allow get: if isValidId(userId) && isValidId(homeId) && isOwnerUid(userId);
+        allow list: if isValidId(userId) && isOwnerUid(userId);
+        allow create: if isValidId(userId)
+          && isValidId(homeId)
+          && isVerified()
+          && isOwnerUid(userId)
+          && isValidHomeRef(incoming(), homeId)
+          && incoming().joinedAt == request.time
+          && existsAfter(/databases/$(database)/documents/homes/$(homeId)/members/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(homeId)
+          && isVerified()
+          && isOwnerUid(userId)
+          && isValidHomeRef(incoming(), homeId)
+          && incoming().homeId == existing().homeId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role']);
+        allow delete: if isValidId(userId) && isValidId(homeId) && isVerified() && isOwnerUid(userId);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Family Invitations (Restricted to Owner & Invited Email)
+    // ---------------------------------------------------------
+    match /homeInvites/{inviteId} {
+      allow get: if isValidId(inviteId)
+        && isVerified()
+        && (existing().homeOwnerId == request.auth.uid || existing().invitedEmail == request.auth.token.email.lower() || existing().invitedEmail == request.auth.token.email);
+      allow list: if isVerified()
+        && (resource.data.homeOwnerId == request.auth.uid || resource.data.invitedEmail == request.auth.token.email.lower() || resource.data.invitedEmail == request.auth.token.email);
+      allow create: if isValidId(inviteId)
+        && isVerified()
+        && isValidHomeInvite(incoming(), inviteId)
+        && incoming().homeOwnerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/homes/$(incoming().homeId))
+        && get(/databases/$(database)/documents/homes/$(incoming().homeId)).data.ownerId == request.auth.uid;
+      allow update: if isValidId(inviteId)
+        && isVerified()
+        && isValidHomeInvite(incoming(), inviteId)
+        && incoming().id == existing().id
+        && incoming().homeId == existing().homeId
+        && incoming().homeOwnerId == existing().homeOwnerId
+        && incoming().invitedEmail == existing().invitedEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && (
+          (existing().homeOwnerId == request.auth.uid
+            && incoming().status == 'revoked'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          ||
+          ((existing().invitedEmail == request.auth.token.email.lower() || existing().invitedEmail == request.auth.token.email)
+            && incoming().status == 'accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(inviteId) && isVerified() && existing().homeOwnerId == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // Homes & Inventory Subcollections (Master Gate: members)
+    // ---------------------------------------------------------
+    match /homes/{homeId} {
+      allow get: if isValidId(homeId)
+        && (isHomeMember(homeId) || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if false;
+      allow create: if isValidId(homeId)
+        && isVerified()
+        && isValidHome(incoming(), homeId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/homes/$(homeId)/members/$(request.auth.uid));
+      allow update: if isValidId(homeId)
+        && isVerified()
+        && isValidHome(incoming(), homeId)
+        && isHomeMember(homeId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'hasSampleData', 'updatedAt']))
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['hasSampleData', 'updatedAt'])
+        );
+      allow delete: if isValidId(homeId) && isVerified() && existing().ownerId == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get: if isValidId(homeId) && isValidId(memberId) && (isHomeMember(homeId) || isHomeOwner(homeId));
+        allow list: if isValidId(homeId) && (isHomeMember(homeId) || isHomeOwner(homeId));
+        allow create: if isValidId(homeId)
+          && isValidId(memberId)
+          && isVerified()
+          && isValidHomeMember(incoming(), memberId)
+          && incoming().joinedAt == request.time
+          && (
+            (incoming().uid == request.auth.uid
+              && incoming().role == 'owner'
+              && getAfter(/databases/$(database)/documents/homes/$(homeId)).data.ownerId == request.auth.uid)
+            ||
+            (incoming().uid == request.auth.uid
+              && incoming().role == 'member'
+              && ('inviteId' in incoming())
+              && exists(/databases/$(database)/documents/homeInvites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/homeInvites/$(incoming().inviteId)).data.homeId == homeId
+              && get(/databases/$(database)/documents/homeInvites/$(incoming().inviteId)).data.invitedEmail.lower() == request.auth.token.email.lower()
+              && get(/databases/$(database)/documents/homeInvites/$(incoming().inviteId)).data.status == 'pending'
+              && getAfter(/databases/$(database)/documents/homeInvites/$(incoming().inviteId)).data.status == 'accepted')
+          );
+        allow update: if false;
+        allow delete: if isValidId(homeId)
+          && isValidId(memberId)
+          && isVerified()
+          && (
+            (isHomeOwner(homeId) && memberId != request.auth.uid)
+            || (memberId == request.auth.uid && !isHomeOwner(homeId))
+          );
+      }
+
+      match /rooms/{roomId} {
+        allow get: if isValidId(homeId) && isValidId(roomId) && isHomeMember(homeId);
+        allow list: if isValidId(homeId) && isHomeMember(homeId);
+        allow create: if isValidId(homeId)
+          && isValidId(roomId)
+          && isVerified()
+          && isValidRoom(incoming(), roomId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isHomeMember(homeId);
+        allow update: if isValidId(homeId)
+          && isValidId(roomId)
+          && isVerified()
+          && isValidRoom(incoming(), roomId)
+          && isHomeMember(homeId)
+          && incoming().id == existing().id
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'type', 'floor', 'gridSlot', 'wallColor', 'floorColor', 'lampOn', 'isSample', 'updatedAt'
+          ]);
+        allow delete: if isValidId(homeId) && isValidId(roomId) && isVerified() && isHomeMember(homeId);
+      }
+
+      match /furniture/{furnitureId} {
+        allow get: if isValidId(homeId) && isValidId(furnitureId) && isHomeMember(homeId);
+        allow list: if isValidId(homeId) && isHomeMember(homeId);
+        allow create: if isValidId(homeId)
+          && isValidId(furnitureId)
+          && isVerified()
+          && isValidFurniture(incoming(), furnitureId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isHomeMember(homeId)
+          && existsAfter(/databases/$(database)/documents/homes/$(homeId)/rooms/$(incoming().roomId));
+        allow update: if isValidId(homeId)
+          && isValidId(furnitureId)
+          && isVerified()
+          && isValidFurniture(incoming(), furnitureId)
+          && isHomeMember(homeId)
+          && incoming().id == existing().id
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/homes/$(homeId)/rooms/$(incoming().roomId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'roomId', 'name', 'category', 'compartments', 'photoId', 'illustrationStyle', 'x', 'y', 'isSample', 'updatedAt'
+          ]);
+        allow delete: if isValidId(homeId) && isValidId(furnitureId) && isVerified() && isHomeMember(homeId);
+      }
+
+      match /items/{itemId} {
+        allow get: if isValidId(homeId) && isValidId(itemId) && isHomeMember(homeId);
+        allow list: if isValidId(homeId) && isHomeMember(homeId);
+        allow create: if isValidId(homeId)
+          && isValidId(itemId)
+          && isVerified()
+          && isValidInventoryItem(incoming(), itemId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isHomeMember(homeId)
+          && existsAfter(/databases/$(database)/documents/homes/$(homeId)/rooms/$(incoming().roomId))
+          && existsAfter(/databases/$(database)/documents/homes/$(homeId)/furniture/$(incoming().furnitureId));
+        allow update: if isValidId(homeId)
+          && isValidId(itemId)
+          && isVerified()
+          && isValidInventoryItem(incoming(), itemId)
+          && isHomeMember(homeId)
+          && incoming().id == existing().id
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/homes/$(homeId)/rooms/$(incoming().roomId))
+          && existsAfter(/databases/$(database)/documents/homes/$(homeId)/furniture/$(incoming().furnitureId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'roomId', 'furnitureId', 'compartmentId', 'name', 'description', 'keywords', 'photoId', 'quantity', 'isSample', 'updatedAt'
+          ]);
+        allow delete: if isValidId(homeId) && isValidId(itemId) && isVerified() && isHomeMember(homeId);
+      }
+
+      match /photos/{photoId} {
+        allow get: if isValidId(homeId) && isValidId(photoId) && isHomeMember(homeId);
+        allow list: if isValidId(homeId) && isHomeMember(homeId);
+        allow create: if isValidId(homeId)
+          && isValidId(photoId)
+          && isVerified()
+          && isValidPhotoAsset(incoming(), photoId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && isHomeMember(homeId);
+        allow update: if false;
+        allow delete: if isValidId(homeId) && isValidId(photoId) && isVerified() && isHomeMember(homeId);
+      }
+    }
+  }
+}

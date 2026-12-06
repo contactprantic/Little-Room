@@ -1,0 +1,6 @@
+{
+  "name": "Little Home",
+  "description": "A cozy, interactive isometric miniature house for families to visually organize rooms, furniture, drawers, and everyday belongings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
